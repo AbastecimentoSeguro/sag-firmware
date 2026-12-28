@@ -1,8 +1,8 @@
 {
-  "versao": "1.8.5",
-  "url": "SAG_IOT_v1.8.5.bin",
-  "md5": "bd04cfcd7eae1035d73c156b2f8eb803",
-  "forcar": false,
+  "versao": "1.8.7",
+  "url": "SAG_IOT_v1.8.7.bin",
+  "md5": "f97bdab127b346d8234f3a010eaef90a",
+  "forcar": true,
   "dispositivos": [
     "TODOS"
   ]
