@@ -21,7 +21,7 @@
 
 const char* API_BASE_PADRAO = "https://sistema-sag-production.up.railway.app";
 const char* PREFIXO_DISPOSITIVO_ID = "ESP32:";
-const char* VERSAO_FIRMWARE = "1.8.5"; 
+const char* VERSAO_FIRMWARE = "1.8.7"; 
 
 const char* CONFIG_AP_SSID = "SAG";
 const char* CONFIG_AP_SENHA = "SAG12345";
@@ -65,7 +65,8 @@ const unsigned long INTERVALO_RECONEXAO_WIFI_MS = 30000;
 const unsigned long INTERVALO_FILA_MS = 15000;
 const unsigned long INTERVALO_RECONSULTA_TAG_API_MS = 10000;
 const uint16_t TEMPO_HTTP_TIMEOUT_MS = 15000;
-const unsigned long INTERVALO_CHECK_GITHUB_OTA_MS = 300000; // Checa atualizacao no GitHub a cada 5 minutos
+const uint16_t TEMPO_LIMITE_CONSULTA_FRENTISTA_MS = 5000;  // Max 5s para sincronizar frentista antes de usar local
+const uint16_t TEMPO_LIMITE_CONSULTA_KM_VEICULO_MS = 8000; // Max 8s para buscar KM do veiculo antes de usar local
 const unsigned long INTERVALO_RETRY_OTA_FALHA_MS = 300000;
 const unsigned long TIMEOUT_STALL_OTA_MS = 15000;
 
@@ -155,8 +156,9 @@ bool wifiEstavaConectado = false, portalWifiAtivo = false, pularTentativaWifiIni
 bool cancelamentoVeioDoAbastecimento = false;
 bool syncPosReconexaoPendente = false;
 bool ultimaSincronizacaoTeveErroRede = false;
+bool sessaoInternetLenta = false;
 
-// Estado OTA (atualizacao de firmware via Wi-Fi - acionada pela tecla 1 + cartao ADM)
+// Estado OTA (atualizacao de firmware via Wi-Fi - acionada pela tecla 2 + cartao ADM)
 bool otaEmAndamento = false;
 bool arduinoOtaIniciado = false;
 bool otaWebAutorizado = false;
@@ -172,9 +174,7 @@ String otaRemotoVersaoPendente = "";
 String otaRemotoMd5Pendente = "";
 bool reinicioRemotoPendente = false;
 bool otaValidadoAposBoot = false;
-unsigned long ultimoCheckGithubOtaMs = 0;
-bool primeiroCheckGithubOtaFeito = false;
-String ultimoStatusGithubOta = "Aguardando tecla 1 + ADM";
+String ultimoStatusGithubOta = "Aguardando tecla 2 + ADM";
 unsigned long inicioAguardandoAdmOtaMs = 0;
 const unsigned long TEMPO_TIMEOUT_ADM_OTA_MS = 25000;
 
@@ -193,19 +193,18 @@ void iniciarModoConfiguracao();
 void pararPortalWifiTemporariamente();
 void iniciarArduinoOta();
 void processarArduinoOta();
-ResultadoCheckOtaGithub checarManifestoGithubOta(bool forcarAgora = true);
-bool verificarOtaGithub(bool forcarAgora = false);
+ResultadoCheckOtaGithub checarManifestoGithubOta();
 bool executarOtaRemotoUrl(const String& urlBruta, const String& versaoNova, const String& md5Esperado);
 void processarOtaRemotoPendente();
 void confirmarFirmwareOtaSeEstavel();
 void processarTecladoAtalhoOta();
-bool sincronizarBlocklist();
+bool sincronizarBlocklist(uint16_t timeoutMs = 10000);
 uint32_t contarPendenciasNaFila();
 bool filaTemPendencias();
 bool obterMaiorKmPendenteTag(const String& tag, uint32_t& kmMaior);
 bool tagTemPendenciaNaFila(const String& tag);
 void salvarKmLocalVeiculo(const String& tag, uint32_t kmAtual, bool forcarSobrescrita = true);
-ConsultaTag consultarTagLocal(const String& uid, bool onlineNoSite = false);
+ConsultaTag consultarTagLocal(const String& uid, bool onlineNoSite = false, bool ignorarNomeEPlaca = false);
 bool enviarRegistroAbastecimento(DynamicJsonDocument& registro, int* codigoHttpOut = nullptr, String* respostaOut = nullptr);
 void sincronizarFilaPendentes(bool forcarAgora = false);
 String formatarLitrosJsonLimpo(float litros);
@@ -1108,7 +1107,7 @@ void iniciarModoConfiguracao() {
         configServer.send(503, "application/json; charset=utf-8", "{\"ok\":false,\"mensagem\":\"SAG sem Wi-Fi conectado.\"}");
         return;
       }
-      bool agendou = verificarOtaGithub(true);
+      bool agendou = (checarManifestoGithubOta() == OTA_GITHUB_ATUALIZACAO_DISPONIVEL);
       DynamicJsonDocument doc(256);
       doc["ok"] = true;
       doc["agendado"] = agendou;
@@ -1664,7 +1663,7 @@ bool dispositivoPermitidoNoManifestoOta(JsonVariant listaDisp) {
   return false;
 }
 
-ResultadoCheckOtaGithub checarManifestoGithubOta(bool forcarAgora) {
+ResultadoCheckOtaGithub checarManifestoGithubOta() {
   if (strlen(GITHUB_OTA_MANIFEST_URL) == 0) {
     ultimoStatusGithubOta = "URL do GitHub nao configurada";
     return OTA_GITHUB_ERRO;
@@ -1675,18 +1674,6 @@ ResultadoCheckOtaGithub checarManifestoGithubOta(bool forcarAgora) {
     return OTA_GITHUB_ERRO;
   }
   if (!podeRodarOtaAgora()) return OTA_GITHUB_ERRO;
-
-  if (!forcarAgora) {
-    if (primeiroCheckGithubOtaFeito && millis() - ultimoCheckGithubOtaMs < INTERVALO_CHECK_GITHUB_OTA_MS) {
-      return OTA_GITHUB_JA_ATUALIZADO;
-    }
-    if (!primeiroCheckGithubOtaFeito && millis() < 10000) {
-      return OTA_GITHUB_JA_ATUALIZADO;
-    }
-  }
-
-  primeiroCheckGithubOtaFeito = true;
-  ultimoCheckGithubOtaMs = millis();
 
   String urlManifesto = String(GITHUB_OTA_MANIFEST_URL);
   urlManifesto.trim();
@@ -1780,12 +1767,6 @@ ResultadoCheckOtaGithub checarManifestoGithubOta(bool forcarAgora) {
     return OTA_GITHUB_JA_ATUALIZADO;
   }
 
-  if (!forcarAgora && !otaForcar && ultimaVersaoOtaFalha.length() > 0 && ultimaVersaoOtaFalha == otaVersao &&
-      millis() - ultimaTentativaOtaFalhaMs < INTERVALO_RETRY_OTA_FALHA_MS) {
-    ultimoStatusGithubOta = "Aguardando nova tentativa para v" + otaVersao;
-    return OTA_GITHUB_ERRO;
-  }
-
   otaRemotoUrlPendente = otaUrl;
   otaRemotoVersaoPendente = otaVersao;
   otaRemotoMd5Pendente = otaMd5;
@@ -1793,10 +1774,6 @@ ResultadoCheckOtaGithub checarManifestoGithubOta(bool forcarAgora) {
   ultimoStatusGithubOta = "Atualizacao encontrada: v" + (otaVersao.length() ? otaVersao : String("nova"));
   imprimirSerialDevagar("OTA GITHUB AGENDADO: v" + (otaVersao.length() ? otaVersao : String("nova")) + " -> " + otaUrl);
   return OTA_GITHUB_ATUALIZACAO_DISPONIVEL;
-}
-
-bool verificarOtaGithub(bool forcarAgora) {
-  return checarManifestoGithubOta(forcarAgora) == OTA_GITHUB_ATUALIZACAO_DISPONIVEL;
 }
 
 bool tagsLocaisDisponiveis() {
@@ -2014,17 +1991,27 @@ void atualizarKmsLocaisComSite(const std::vector<KmTagEnviado>& veiculosSite, bo
   }
 }
 
-bool sincronizarBlocklist() {
+bool sincronizarBlocklist(uint16_t timeoutMs) {
   if (WiFi.status() != WL_CONNECTED || otaEmAndamento) return false;
+  unsigned long inicioSyncMs = millis();
   String url = montarEndpoint("/api/iot/blocklist?dispositivoId=" + urlEncode(config.dispositivoId) + "&t=" + String(millis()));
   {
-    WiFiClientSecure client; HTTPClient http; client.setInsecure(); http.setTimeout(10000);
+    WiFiClientSecure client; HTTPClient http; client.setInsecure();
+    uint32_t timeoutSeg = (timeoutMs + 999UL) / 1000UL;
+    if (timeoutSeg < 1) timeoutSeg = 1;
+    client.setTimeout(timeoutSeg);
+    http.setTimeout(timeoutMs);
     if (!http.begin(client, url)) return false;
     http.addHeader("Cache-Control", "no-cache, no-store, must-revalidate");
     http.addHeader("Pragma", "no-cache");
-    int codigo = http.GET(); if (codigo != 200) { http.end(); return false; }
+    int codigo = http.GET();
+    if (codigo != 200 || (millis() - inicioSyncMs >= timeoutMs)) { http.end(); return false; }
     File arquivoTemp = LittleFS.open("/temp_tags.json", "w"); if (!arquivoTemp) { http.end(); return false; }
     http.writeToStream(&arquivoTemp); arquivoTemp.close(); http.end();
+    if (millis() - inicioSyncMs >= timeoutMs) {
+      LittleFS.remove("/temp_tags.json");
+      return false;
+    }
   }
   std::vector<KmTagEnviado> veiculosSite;
   {
@@ -2050,7 +2037,7 @@ bool sincronizarBlocklist() {
   return true;
 }
 
-ConsultaTag consultarTagLocal(const String& uid, bool onlineNoSite) {
+ConsultaTag consultarTagLocal(const String& uid, bool onlineNoSite, bool ignorarNomeEPlaca) {
   ConsultaTag resultado; resultado.tag = uid; String uidNormalizado = normalizarTagRfid(uid);
   if (ehCartaoAdmLocal(uid)) { resultado.tipo = TAG_ADM; return resultado; }
   File arquivo = LittleFS.open(ARQ_TAGS, "r"); if (!arquivo) return resultado;
@@ -2061,7 +2048,8 @@ ConsultaTag consultarTagLocal(const String& uid, bool onlineNoSite) {
     String tag = f["tag"] | "";
     if (normalizarTagRfid(tag) == uidNormalizado) {
       resultado.tipo = TAG_FRENTISTA;
-      if (WiFi.status() == WL_CONNECTED) resultado.nome = f["nome"] | "";
+      if (!ignorarNomeEPlaca && WiFi.status() == WL_CONNECTED) resultado.nome = f["nome"] | "";
+      else resultado.nome = "";
       return resultado;
     }
   }
@@ -2070,7 +2058,7 @@ ConsultaTag consultarTagLocal(const String& uid, bool onlineNoSite) {
     String tag = v["tag"] | "";
     if (normalizarTagRfid(tag) == uidNormalizado) {
       resultado.tipo = TAG_VEICULO;
-      resultado.placa = lerPlacaVeiculo(v);
+      resultado.placa = ignorarNomeEPlaca ? "" : lerPlacaVeiculo(v);
       uint32_t kmApi = 0;
       uint32_t kmLocal = 0;
       uint32_t kmPendente = 0;
@@ -2086,7 +2074,7 @@ ConsultaTag consultarTagLocal(const String& uid, bool onlineNoSite) {
         if (temKmApi) salvarKmLocalVeiculo(uid, kmApi, true);
         imprimirSerialDevagar("TAG VEICULO " + uid + " | PLACA: " + resultado.placa + " -> KM DA API (ONLINE): " + String(resultado.kmAtual));
       } else {
-        // OFFLINE (OU API FALHOU / TAG COM PENDENCIA): USA O KM MAIS NOVO SALVO LOCALMENTE PELA TAG
+        // OFFLINE (OU API FALHOU / TIMEOUT 8s / TAG COM PENDENCIA): USA O KM MAIS NOVO SALVO LOCALMENTE
         uint32_t melhorKmLocal = temKmLocal ? kmLocal : 0;
         if (temPendenciaTag && kmPendente > melhorKmLocal) melhorKmLocal = kmPendente;
 
@@ -2113,42 +2101,64 @@ ConsultaTag consultarTagLocal(const String& uid, bool onlineNoSite) {
 ConsultaTag consultarTagComApi(const String& uid) {
   // Cartao ADM fica salvo apenas no proprio SAG: nunca pesquisa no site
   if (ehCartaoAdmLocal(uid)) {
-    return consultarTagLocal(uid, false);
+    sessaoInternetLenta = false;
+    return consultarTagLocal(uid, false, false);
   }
-  // SEMPRE QUE PASSAR A TAG DO FRENTISTA E ESTIVER COM WIFI, ENVIA PENDENCIAS E ATUALIZA A LISTA E OS KMS DA API
+
+  sessaoInternetLenta = false;
   bool sincronizouSite = false;
   if (WiFi.status() == WL_CONNECTED) {
+    bool sinalFraco = (WiFi.RSSI() <= RSSI_WIFI_BAIXO_DBM);
+    if (sinalFraco) {
+      sessaoInternetLenta = true;
+      imprimirSerialDevagar("WIFI FRACO (" + String(WiFi.RSSI()) + " dBm): tentando sincronizar em ate 5s sem nome/placa.");
+    }
     mostrarTela("Analisando...", "");
-    if (filaTemPendencias()) {
-      sincronizarFilaPendentes(true);
+    unsigned long inicioMs = millis();
+    sincronizouSite = sincronizarBlocklist(TEMPO_LIMITE_CONSULTA_FRENTISTA_MS);
+    unsigned long duracaoMs = millis() - inicioMs;
+    if (!sincronizouSite || duracaoMs >= 3000) {
+      sessaoInternetLenta = true;
     }
-    sincronizouSite = sincronizarBlocklist();
     if (!sincronizouSite) {
-      mostrarTela("API falhou", "use local");
-      delay(1200);
+      imprimirSerialDevagar("API LENTA/TIMEOUT (>5s) na leitura inicial: usando dados salvos localmente.");
+      mostrarTela("Internet lenta", "usando local");
+      delay(600);
     }
+  } else {
+    sessaoInternetLenta = true;
   }
-  return consultarTagLocal(uid, sincronizouSite);
+  return consultarTagLocal(uid, sincronizouSite, sessaoInternetLenta);
 }
 
 ConsultaTag consultarVeiculoComApi(const String& uid) {
   // Cartao ADM fica salvo apenas no proprio SAG: nunca pesquisa no site
   if (ehCartaoAdmLocal(uid)) {
-    return consultarTagLocal(uid, false);
+    return consultarTagLocal(uid, false, sessaoInternetLenta);
   }
+
   bool sincronizouSite = false;
   if (WiFi.status() == WL_CONNECTED) {
+    if (WiFi.RSSI() <= RSSI_WIFI_BAIXO_DBM) {
+      sessaoInternetLenta = true;
+    }
     mostrarTela("Buscando KM", "no site...");
-    if (filaTemPendencias()) {
-      sincronizarFilaPendentes(true);
+    unsigned long inicioMs = millis();
+    sincronizouSite = sincronizarBlocklist(TEMPO_LIMITE_CONSULTA_KM_VEICULO_MS);
+    unsigned long duracaoMs = millis() - inicioMs;
+    if (!sincronizouSite || duracaoMs >= 3000) {
+      sessaoInternetLenta = true;
     }
-    sincronizouSite = sincronizarBlocklist();
     if (!sincronizouSite) {
-      mostrarTela("API falhou", "use local");
-      delay(1200);
+      imprimirSerialDevagar("API TIMEOUT (>8s) ao buscar KM: usando KM salvo localmente.");
+      mostrarTela("Internet lenta", "usando KM local");
+      delay(600);
     }
+  } else {
+    sessaoInternetLenta = true;
   }
-  return consultarTagLocal(uid, sincronizouSite);
+  // Quando internet lenta, nao puxa nem mostra placa: foca apenas no KM
+  return consultarTagLocal(uid, sincronizouSite, sessaoInternetLenta);
 }
 
 void verificarSyncBlocklist() { liberarFluxoAposTimeoutSync(); }
@@ -2585,7 +2595,7 @@ char lerTeclaNumerica() {
   tecladoLiberado = false; ultimaTeclaLida = tecla; return tecla;
 }
 
-void limparSessao() { sessao = SessaoAbastecimento(); kmDigitado = ""; cancelamentoVeioDoAbastecimento = false; }
+void limparSessao() { sessao = SessaoAbastecimento(); kmDigitado = ""; cancelamentoVeioDoAbastecimento = false; sessaoInternetLenta = false; }
 void entrarTelaSync() { estado = AGUARDANDO_SYNC; inicioTelaSyncMs = millis(); mostrarTela("Sincronizando", "aguarde..."); atualizarStatusInternetLcd(true); }
 void liberarFluxoAposTimeoutSync() { if (estado != AGUARDANDO_SYNC) return; if (millis() - inicioTelaSyncMs < TEMPO_MAX_TELA_SYNC_MS) return; estado = AGUARDANDO_FRENTISTA; mostrarTela("Aproxime cracha", "frentista"); atualizarStatusInternetLcd(true); }
 
@@ -2779,13 +2789,13 @@ void processarTecladoAtalhoOta() {
 
   if (estado != AGUARDANDO_FRENTISTA && estado != AGUARDANDO_SYNC) return;
   char tecla = lerTeclaNumerica();
-  if (tecla == '1') {
+  if (tecla == '2') {
     cancelarTelaCartaoNaoAutorizado();
     estado = AGUARDANDO_ADM_OTA;
     inicioAguardandoAdmOtaMs = millis();
     mostrarTela("Modo atualizacao", "Passe o ADM");
     atualizarStatusInternetLcd(true);
-    imprimirSerialDevagar("TECLA 1 PRESSIONADA: Aguardando cartao ADM para verificar atualizacao.");
+    imprimirSerialDevagar("TECLA 2 PRESSIONADA: Aguardando cartao ADM para verificar atualizacao.");
     delay(200);
   }
 }
@@ -2806,14 +2816,14 @@ void cancelarTelaCartaoNaoAutorizado() { telaCartaoNaoAutorizadoAtiva = false; u
 void processarTelaCartaoNaoAutorizado() { if (!telaCartaoNaoAutorizadoAtiva) return; if (millis() - inicioTelaCartaoNaoAutorizadoMs < TEMPO_TELA_CARTAO_NAO_AUTORIZADO_MS) return; cancelarTelaCartaoNaoAutorizado(); mostrarTelaFluxoAtual(); }
 
 void mostrarBoasVindasOnline(const String& nome) {
-  if (WiFi.status() == WL_CONNECTED && nome.length() > 0) {
+  if (!sessaoInternetLenta && WiFi.status() == WL_CONNECTED && nome.length() > 0) {
     mostrarTela("Bem-vindo", nome);
     delay(TEMPO_BOAS_VINDAS_MS);
   }
 }
 
 void mostrarPlacaVeiculo(const String& placa) {
-  if (placa.length() > 0) {
+  if (!sessaoInternetLenta && placa.length() > 0) {
     mostrarTela("Veiculo", placa);
     delay(TEMPO_MOSTRAR_PLACA_MS);
   }
@@ -2828,7 +2838,7 @@ void iniciarAbastecimentoAdm(const String& uid, const ConsultaTag& tag) {
 void processarCartao(const String& uid) {
   if (estado == CADASTRANDO_ADM) { cancelarTelaCartaoNaoAutorizado(); salvarAdmLocalNvs(uid); mostrarTela("ADM salvo", ""); delay(1500); voltarParaInicio(); return; }
 
-  // MODO ATUALIZACAO (acionado pela tecla 1): exige cartao ADM antes de checar e entrar em atualizacao
+  // MODO ATUALIZACAO (acionado pela tecla 2): exige cartao ADM antes de checar e entrar em atualizacao
   if (estado == AGUARDANDO_ADM_OTA) {
     bool ehAdm = ehCartaoAdmLocal(uid);
     if (!ehAdm) {
@@ -2855,7 +2865,7 @@ void processarCartao(const String& uid) {
     }
 
     mostrarTela("Verificando", "atualizacao...");
-    ResultadoCheckOtaGithub res = checarManifestoGithubOta(true);
+    ResultadoCheckOtaGithub res = checarManifestoGithubOta();
 
     if (res == OTA_GITHUB_ATUALIZACAO_DISPONIVEL && otaRemotoPendente) {
       otaRemotoPendente = false;
