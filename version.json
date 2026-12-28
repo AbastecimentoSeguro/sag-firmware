@@ -1,4 +1,9 @@
 {
-  "versao": "1.8.3",
-  "url": "https://raw.githubusercontent.com/AbastecimentoSeguro/sag-firmware/main/SAG_IOT.ino.bin"
+  "versao": "1.8.4",
+  "url": "SAG_IOT_v1.8.4.bin",
+  "md5": "625900b7648087f5acc7f4686ff22783",
+  "forcar": false,
+  "dispositivos": [
+    "TODOS"
+  ]
 }
