@@ -1,7 +1,7 @@
 {
-  "versao": "1.8.5",
-  "nomeArquivo": "SAG_IOT_v1.8.5.bin",
-  "forcar": false,
+  "versao": "1.8.7",
+  "nomeArquivo": "SAG_IOT_v1.8.7.bin",
+  "forcar": true,
   "dispositivos": [
     "TODOS"
   ],
