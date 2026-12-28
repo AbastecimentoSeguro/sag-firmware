@@ -101,4 +101,5 @@ jobs:
           git config user.email "bot@abastecimentoseguro.com"
           git add "$NOME_BIN" version.json
           git commit -m "OTA: Compila e publica $NOME_BIN (v$VERSAO) [skip ci]"
+          git pull --rebase origin main
           git push
