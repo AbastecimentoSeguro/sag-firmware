@@ -21,7 +21,7 @@
 
 const char* API_BASE_PADRAO = "https://sistema-sag-production.up.railway.app";
 const char* PREFIXO_DISPOSITIVO_ID = "ESP32:";
-const char* VERSAO_FIRMWARE = "1.8.7"; 
+const char* VERSAO_FIRMWARE = "1.8.12"; 
 
 const char* CONFIG_AP_SSID = "SAG";
 const char* CONFIG_AP_SENHA = "SAG12345";
@@ -193,7 +193,7 @@ void iniciarModoConfiguracao();
 void pararPortalWifiTemporariamente();
 void iniciarArduinoOta();
 void processarArduinoOta();
-ResultadoCheckOtaGithub checarManifestoGithubOta();
+ResultadoCheckOtaGithub checarManifestoGithubOta(bool apenasSeForcar = false);
 bool executarOtaRemotoUrl(const String& urlBruta, const String& versaoNova, const String& md5Esperado);
 void processarOtaRemotoPendente();
 void confirmarFirmwareOtaSeEstavel();
@@ -1449,6 +1449,27 @@ void processarArduinoOta() {
   ArduinoOTA.handle();
 }
 
+String montarAssinaturaOta(const String& versao, const String& md5) {
+  String v = versao; v.trim();
+  String m = md5; m.trim(); m.toLowerCase();
+  return v + "|" + m;
+}
+
+String obterUltimaAssinaturaOtaForcadaNvs() {
+  prefs.begin("locpetro", true);
+  String sig = prefs.getString("ota_forcada_sig", "");
+  prefs.end();
+  sig.trim();
+  return sig;
+}
+
+void salvarUltimaAssinaturaOtaForcadaNvs(const String& versao, const String& md5) {
+  String sig = montarAssinaturaOta(versao, md5);
+  prefs.begin("locpetro", false);
+  prefs.putString("ota_forcada_sig", sig);
+  prefs.end();
+}
+
 bool executarOtaRemotoUrl(const String& urlBruta, const String& versaoNova, const String& md5Esperado) {
   if (WiFi.status() != WL_CONNECTED || !podeRodarOtaAgora()) return false;
 
@@ -1588,6 +1609,7 @@ bool executarOtaRemotoUrl(const String& urlBruta, const String& versaoNova, cons
   }
 
   if (sucesso) {
+    salvarUltimaAssinaturaOtaForcadaNvs(versaoNova, md5Esperado);
     imprimirSerialDevagar("OTA REMOTO CONCLUIDO COM SUCESSO! Reiniciando...");
     mostrarTela("Atualizado!", "Reiniciando...");
     delay(1500);
@@ -1663,7 +1685,7 @@ bool dispositivoPermitidoNoManifestoOta(JsonVariant listaDisp) {
   return false;
 }
 
-ResultadoCheckOtaGithub checarManifestoGithubOta() {
+ResultadoCheckOtaGithub checarManifestoGithubOta(bool apenasSeForcar) {
   if (strlen(GITHUB_OTA_MANIFEST_URL) == 0) {
     ultimoStatusGithubOta = "URL do GitHub nao configurada";
     return OTA_GITHUB_ERRO;
@@ -1760,19 +1782,47 @@ ResultadoCheckOtaGithub checarManifestoGithubOta() {
     }
   }
 
-  bool precisaAtualizar = otaForcar || (otaVersao.length() > 0 && otaVersao != VERSAO_FIRMWARE);
-  if (!precisaAtualizar) {
-    ultimoStatusGithubOta = "Ja esta na ultima versao (v" + String(VERSAO_FIRMWARE) + ")";
-    imprimirSerialDevagar("OTA GITHUB: " + ultimoStatusGithubOta);
-    return OTA_GITHUB_JA_ATUALIZADO;
+  if (apenasSeForcar) {
+    if (!otaForcar) {
+      ultimoStatusGithubOta = "v" + (otaVersao.length() ? otaVersao : String("?")) + " disponivel (forcar=false)";
+      return OTA_GITHUB_JA_ATUALIZADO;
+    }
+
+    String sigAtual = montarAssinaturaOta(otaVersao, otaMd5);
+    String sigSalva = obterUltimaAssinaturaOtaForcadaNvs();
+    if (sigSalva.length() > 0 && sigSalva == sigAtual) {
+      ultimoStatusGithubOta = "OTA forcado ja aplicado (" + (otaVersao.length() ? otaVersao : String(VERSAO_FIRMWARE)) + ")";
+      imprimirSerialDevagar("OTA GITHUB: " + ultimoStatusGithubOta);
+      return OTA_GITHUB_JA_ATUALIZADO;
+    }
+
+    bool versaoDiferente = (otaVersao.length() > 0 && otaVersao != VERSAO_FIRMWARE);
+    bool novoMd5Diferente = (otaMd5.length() == 32);
+
+    if (!versaoDiferente && !novoMd5Diferente) {
+      ultimoStatusGithubOta = "Ja esta na ultima versao (v" + String(VERSAO_FIRMWARE) + ")";
+      return OTA_GITHUB_JA_ATUALIZADO;
+    }
+
+    if (ultimaVersaoOtaFalha.length() > 0 && ultimaVersaoOtaFalha == otaVersao &&
+        millis() - ultimaTentativaOtaFalhaMs < INTERVALO_RETRY_OTA_FALHA_MS) {
+      return OTA_GITHUB_ERRO;
+    }
+  } else {
+    bool precisaAtualizar = otaForcar || (otaVersao.length() > 0 && otaVersao != VERSAO_FIRMWARE);
+    if (!precisaAtualizar) {
+      ultimoStatusGithubOta = "Ja esta na ultima versao (v" + String(VERSAO_FIRMWARE) + ")";
+      imprimirSerialDevagar("OTA GITHUB: " + ultimoStatusGithubOta);
+      return OTA_GITHUB_JA_ATUALIZADO;
+    }
   }
 
   otaRemotoUrlPendente = otaUrl;
   otaRemotoVersaoPendente = otaVersao;
   otaRemotoMd5Pendente = otaMd5;
   otaRemotoPendente = true;
-  ultimoStatusGithubOta = "Atualizacao encontrada: v" + (otaVersao.length() ? otaVersao : String("nova"));
-  imprimirSerialDevagar("OTA GITHUB AGENDADO: v" + (otaVersao.length() ? otaVersao : String("nova")) + " -> " + otaUrl);
+  ultimoStatusGithubOta = (otaForcar ? "Atualizacao forcada: v" : "Atualizacao encontrada: v") + (otaVersao.length() ? otaVersao : String("nova"));
+  imprimirSerialDevagar("OTA GITHUB AGENDADO: v" + (otaVersao.length() ? otaVersao : String("nova")) + (otaForcar ? " [FORCAR]" : "") + " -> " + otaUrl);
   return OTA_GITHUB_ATUALIZACAO_DISPONIVEL;
 }
 
@@ -2736,7 +2786,7 @@ void processarTecladoKm() {
     } else { 
       cancelamentoVeioDoAbastecimento = false;
       estado = CONFIRMANDO_CANCELAMENTO; 
-      mostrarTela("Deseja Cancelar?", "Verde=SIM X=NAO"); 
+      mostrarTela("Deseja Cancelar?", ""); 
       delay(200); 
     } 
     return; 
@@ -2805,7 +2855,7 @@ void mostrarTelaFluxoAtual() {
     case CADASTRANDO_ADM: mostrarTela("Cadastrando ADM", ""); break;
     case AGUARDANDO_SYNC: mostrarTela("Sincronizando", "aguarde..."); break;
     case AGUARDANDO_FRENTISTA: mostrarTela("Aproxime cracha", "frentista"); break; case AGUARDANDO_VEICULO: mostrarTela("Aproxime cracha", "Veiculo"); break;
-    case AGUARDANDO_KM: atualizarTelaKm(); break; case CONFIRMANDO_CANCELAMENTO: mostrarTela("Deseja Cancelar?", "Verde=SIM X=NAO"); break;
+    case AGUARDANDO_KM: atualizarTelaKm(); break; case CONFIRMANDO_CANCELAMENTO: mostrarTela("Deseja Cancelar?", ""); break;
     case ABASTECENDO: mostrarTela("Abastecendo", formatarMostradorAtual() + " L"); break; case PROCESSANDO_FINALIZACAO: break;
     case AGUARDANDO_ADM_OTA: mostrarTela("Modo atualizacao", "Passe o ADM"); break;
   } atualizarStatusInternetLcd(true);
@@ -3027,6 +3077,12 @@ void setup() {
 
   // Confirma firmware como valido para o bootloader OTA (cancela rollback automatico)
   confirmarFirmwareOtaSeEstavel();
+
+  // Verifica apenas ao ligar se ha atualizacao com "forcar": true no site/GitHub
+  if (WiFi.status() == WL_CONNECTED) {
+    checarManifestoGithubOta(true);
+    processarOtaRemotoPendente();
+  }
 
   voltarParaInicio();
 }
