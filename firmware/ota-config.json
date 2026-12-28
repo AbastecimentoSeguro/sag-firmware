@@ -1,9 +1,9 @@
 {
   "versao": "1.8.4",
   "nomeArquivo": "SAG_IOT_v1.8.4.bin",
-  "forcar": true,
+  "forcar": false,
   "dispositivos": [
-    "ESP32:68FE71875CC0"
+    "TODOS"
   ],
   "fqbn": "esp32:esp32:esp32:PartitionScheme=min_spiffs"
 }
