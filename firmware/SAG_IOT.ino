@@ -21,7 +21,7 @@
 
 const char* API_BASE_PADRAO = "https://sistema-sag-production.up.railway.app";
 const char* PREFIXO_DISPOSITIVO_ID = "ESP32:";
-const char* VERSAO_FIRMWARE = "1.8.3"; 
+const char* VERSAO_FIRMWARE = "1.8.4"; 
 
 const char* CONFIG_AP_SSID = "SAG";
 const char* CONFIG_AP_SENHA = "SAG12345";
@@ -156,7 +156,7 @@ bool cancelamentoVeioDoAbastecimento = false;
 bool syncPosReconexaoPendente = false;
 bool ultimaSincronizacaoTeveErroRede = false;
 
-// Estado OTA (atualizacao de firmware via Wi-Fi - acionada pela tecla 2 + cartao ADM)
+// Estado OTA (atualizacao de firmware via Wi-Fi - acionada pela tecla 1 + cartao ADM)
 bool otaEmAndamento = false;
 bool arduinoOtaIniciado = false;
 bool otaWebAutorizado = false;
@@ -174,7 +174,7 @@ bool reinicioRemotoPendente = false;
 bool otaValidadoAposBoot = false;
 unsigned long ultimoCheckGithubOtaMs = 0;
 bool primeiroCheckGithubOtaFeito = false;
-String ultimoStatusGithubOta = "Aguardando tecla 2 + ADM";
+String ultimoStatusGithubOta = "Aguardando tecla 1 + ADM";
 unsigned long inicioAguardandoAdmOtaMs = 0;
 const unsigned long TEMPO_TIMEOUT_ADM_OTA_MS = 25000;
 
@@ -2779,13 +2779,13 @@ void processarTecladoAtalhoOta() {
 
   if (estado != AGUARDANDO_FRENTISTA && estado != AGUARDANDO_SYNC) return;
   char tecla = lerTeclaNumerica();
-  if (tecla == '2') {
+  if (tecla == '1') {
     cancelarTelaCartaoNaoAutorizado();
     estado = AGUARDANDO_ADM_OTA;
     inicioAguardandoAdmOtaMs = millis();
     mostrarTela("Modo atualizacao", "Passe o ADM");
     atualizarStatusInternetLcd(true);
-    imprimirSerialDevagar("TECLA 2 PRESSIONADA: Aguardando cartao ADM para verificar atualizacao.");
+    imprimirSerialDevagar("TECLA 1 PRESSIONADA: Aguardando cartao ADM para verificar atualizacao.");
     delay(200);
   }
 }
@@ -2828,7 +2828,7 @@ void iniciarAbastecimentoAdm(const String& uid, const ConsultaTag& tag) {
 void processarCartao(const String& uid) {
   if (estado == CADASTRANDO_ADM) { cancelarTelaCartaoNaoAutorizado(); salvarAdmLocalNvs(uid); mostrarTela("ADM salvo", ""); delay(1500); voltarParaInicio(); return; }
 
-  // MODO ATUALIZACAO (acionado pela tecla 2): exige cartao ADM antes de checar e entrar em atualizacao
+  // MODO ATUALIZACAO (acionado pela tecla 1): exige cartao ADM antes de checar e entrar em atualizacao
   if (estado == AGUARDANDO_ADM_OTA) {
     bool ehAdm = ehCartaoAdmLocal(uid);
     if (!ehAdm) {
