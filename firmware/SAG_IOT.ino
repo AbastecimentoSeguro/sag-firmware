@@ -21,7 +21,7 @@
 
 const char* API_BASE_PADRAO = "https://sistema-sag-production.up.railway.app";
 const char* PREFIXO_DISPOSITIVO_ID = "ESP32:";
-const char* VERSAO_FIRMWARE = "1.8.4"; 
+const char* VERSAO_FIRMWARE = "1.8.5"; 
 
 const char* CONFIG_AP_SSID = "SAG";
 const char* CONFIG_AP_SENHA = "SAG12345";
