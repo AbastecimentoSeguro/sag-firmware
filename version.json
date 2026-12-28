@@ -1,9 +1,9 @@
 {
-  "versao": "1.8.7",
-  "url": "SAG_IOT_v1.8.7.bin",
-  "md5": "f97bdab127b346d8234f3a010eaef90a",
+  "versao": "1.8.8",
+  "url": "SAG_IOT_v1.8.8.bin",
+  "md5": "d45a3ae59148b3d8f68fb704bb8626e2",
   "forcar": true,
   "dispositivos": [
-    "TODOS"
+    "ESP32:68FE71875CC0"
   ]
 }
